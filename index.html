@@ -111,6 +111,35 @@
       .countline { margin: 16px 2px 10px; color: var(--ink-2); font-size: .92rem; }
       .countline b { color: var(--ink); font-size: 1rem; }
 
+      /* ---------- last payment date calculator ---------- */
+      .pay-bar {
+        background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--navy);
+        border-radius: 10px; box-shadow: var(--shadow);
+        padding: 12px 16px; margin-top: 12px;
+        display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+      }
+      .pay-bar .pay-field { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .pay-bar label { font-weight: 700; font-size: .95rem; color: var(--ink); white-space: nowrap; }
+      .pay-bar input[type="date"] {
+        font: inherit; font-size: .95rem; font-weight: 600; color: var(--ink);
+        background: var(--surface-2); border: 1px solid var(--line); border-radius: 7px;
+        min-height: 42px; padding: 6px 10px; color-scheme: light dark;
+      }
+      .pay-bar input[type="date"]:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+      .pay-today {
+        border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+        border-radius: 7px; min-height: 42px; padding: 6px 14px; cursor: pointer;
+        font: inherit; font-size: .9rem; font-weight: 700;
+      }
+      .pay-today:active { transform: scale(.97); }
+      .pay-result { font-size: .98rem; font-weight: 600; color: var(--ink-2); }
+      .pay-result .pay-date { font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .pay-result .pay-day { font-weight: 700; color: var(--accent); white-space: nowrap; }
+      @media (max-width: 520px) {
+        .pay-bar { padding: 12px 14px; }
+        .pay-result { flex: 1 1 100%; }
+      }
+
       /* ---------- cards ---------- */
       .card {
         background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--navy);
@@ -363,6 +392,15 @@
           </select>
         </div>
       </div>
+      </div>
+
+      <div class="pay-bar" id="payBar" aria-label="מחשבון תאריך אחרון לתשלום">
+        <span class="pay-field">
+          <label for="payDateInput">תאריך הדוח:</label>
+          <input type="date" id="payDateInput" />
+          <button class="pay-today" id="payTodayBtn" type="button">היום</button>
+        </span>
+        <span class="pay-result" aria-live="polite">⏳ התאריך האחרון לתשלום (90 יום): <span class="pay-date" id="payResultDate"></span> <span class="pay-day" id="payResultDay"></span></span>
       </div>
 
       <div class="loc-panel" id="locPanel" hidden>
@@ -976,6 +1014,81 @@
         elInstallPanel.hidden = false;
       });
       document.getElementById("installCloseBtn").addEventListener("click", function () { elInstallPanel.hidden = true; });
+
+      /* ---------- last payment date: report date + 90 days,
+         advanced past Saturdays and Israeli rest days (Shabbaton).
+         Rest days are derived from the Hebrew calendar via Intl,
+         so they work for any future year with no hard-coded table. ---------- */
+      var elPayInput = document.getElementById("payDateInput");
+      var elPayResultDate = document.getElementById("payResultDate");
+      var elPayResultDay = document.getElementById("payResultDay");
+      var PAY_WEEKDAYS = ["יום ראשון", "יום שני", "יום שלישי", "יום רביעי", "יום חמישי", "יום שישי", "שבת"];
+      var hebFmt = null;
+      try {
+        hebFmt = new Intl.DateTimeFormat("en-u-ca-hebrew", { day: "numeric", month: "long", year: "numeric" });
+      } catch (e) { hebFmt = null; }
+
+      function hebrewParts(d) {
+        if (!hebFmt) return null;
+        var parts = hebFmt.formatToParts(d);
+        var day = null, month = "";
+        for (var i = 0; i < parts.length; i++) {
+          if (parts[i].type === "day") day = parseInt(parts[i].value, 10);
+          else if (parts[i].type === "month") month = parts[i].value;
+        }
+        if (day === null || !month) return null;
+        return { day: day, month: month };
+      }
+
+      function isShabbaton(d) {
+        var hp = hebrewParts(d);
+        if (!hp) return false;
+        var hd = hp.day, hm = hp.month, wd = d.getDay();
+        // Rosh Hashanah, Yom Kippur, Sukkot, Shmini Atzeret / Simchat Torah
+        if (hm === "Tishri" && (hd === 1 || hd === 2 || hd === 10 || hd === 15 || hd === 22)) return true;
+        // Pesach (first and seventh day)
+        if (hm === "Nisan" && (hd === 15 || hd === 21)) return true;
+        // Shavuot
+        if (hm === "Sivan" && hd === 6) return true;
+        // Independence Day: 5 Iyar, with the official shift rules —
+        // Fri/Sat 5 Iyar is celebrated on the preceding Thursday (4 or 3 Iyar),
+        // Mon 5 Iyar is postponed to Tuesday 6 Iyar.
+        if (hm === "Iyar") {
+          if (hd === 5 && wd !== 5 && wd !== 6 && wd !== 1) return true;
+          if (hd === 4 && wd === 4) return true;
+          if (hd === 3 && wd === 4) return true;
+          if (hd === 6 && wd === 2) return true;
+        }
+        return false;
+      }
+
+      function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+      function calcPayDate() {
+        var v = elPayInput.value;
+        if (!v) { elPayResultDate.textContent = ""; elPayResultDay.textContent = ""; return; }
+        var p = v.split("-");
+        if (p.length !== 3) { elPayResultDate.textContent = ""; elPayResultDay.textContent = ""; return; }
+        var d = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10), 12, 0, 0, 0);
+        if (isNaN(d.getTime())) { elPayResultDate.textContent = ""; elPayResultDay.textContent = ""; return; }
+        d.setDate(d.getDate() + 90);
+        while (d.getDay() === 6 || isShabbaton(d)) {
+          d.setDate(d.getDate() + 1);
+        }
+        elPayResultDate.textContent = pad2(d.getDate()) + "/" + pad2(d.getMonth() + 1) + "/" + d.getFullYear();
+        elPayResultDay.textContent = "(" + PAY_WEEKDAYS[d.getDay()] + ")";
+      }
+
+      function paySetToday() {
+        var now = new Date();
+        elPayInput.value = now.getFullYear() + "-" + pad2(now.getMonth() + 1) + "-" + pad2(now.getDate());
+        calcPayDate();
+      }
+
+      elPayInput.addEventListener("input", calcPayDate);
+      elPayInput.addEventListener("change", calcPayDate);
+      document.getElementById("payTodayBtn").addEventListener("click", paySetToday);
+      paySetToday();
 
       render(true);
     </script>
